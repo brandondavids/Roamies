@@ -399,9 +399,9 @@
   });
 
   // E.V.: a holographic spider-web, drawn like JARVIS's globe instead of a pixel body. Spokes and sagging silk
-  // rings turn, breathe and lean toward the cursor; the voice runs waves of light out along the threads; and the
-  // spider itself sits bright at the centre, bobbing as she talks. Hype or upset tingles it: spider-sense, a
-  // white shockwave bursting outward through the web. The cursor form is a small web reticle round the spider.
+  // rings turn, breathe and lean toward the cursor; the voice runs waves of light out along the threads. Hype or
+  // upset tingles it: spider-sense, a white shockwave bursting outward through the web. No face and nothing in the
+  // centre — just the web and its lights. The cursor form is a small web reticle.
   const evLook = {
     // Voice level: the real voice while it plays, a lively synthetic one while it talks, the mic while listening.
     level(st) {
@@ -465,23 +465,7 @@
           }
         }
       }
-      // The spider: bright at the centre, bobbing while she talks, drooping asleep, flashing with spider-sense.
-      const big = rad >= 9;
-      const GL = big
-        ? ['#.....#', '.#...#.', '..###..', '.#####.', '..###..', '...#...']
-        : ['.#.#.', '..#..', '.###.', '..#..'];
-      const bob = st.mode === 'talk' ? Math.sin(t * 3.2) * 0.5 * (0.4 + v) : Math.sin(t * 1.2) * 0.25;
-      const droop = sleepy ? 1.4 : 0;
-      const sx = cx + ox, sy = cy + oy + bob + droop;
-      const flash = (A === 'hype' || A === 'upset') && st.actA % 0.8 < 0.4;
-      GL.forEach((row, j) => {
-        for (let i = 0; i < row.length; i++) {
-          if (row[i] !== '#') continue;
-          const x = sx - (row.length - 1) / 2 + i, yy = sy - (GL.length - 1) / 2 + j;
-          const leg = j === 0 || j === GL.length - 1 || i === 0 || i === row.length - 1;
-          put2(x, yy, flash ? L - 1 : leg ? 3 : st.mode === 'talk' || st.mode === 'listen' ? 4 : 2);
-        }
-      });
+      // No face, no centre piece: just the web. Its lights (the voice wave, spider-sense) do the talking.
       // Thinking: a dot of light chasing round the rim, like the HUD scanning.
       if (st.mode === 'think') for (let i = 0; i < 8; i++) {
         const a = t * 3 - i * 0.09;
@@ -489,8 +473,8 @@
       }
     },
 
-    // Cursor form: a mini web reticle round the spider — eight silk arcs on spoke ticks that turn while it works,
-    // pushed out by the voice. The spider is a bright cross that blinks closed and droops asleep.
+    // Cursor form: a mini web reticle — eight silk arcs on spoke ticks that turn while it works, pushed out by the
+    // voice. No face, no centre piece: the open silk is E.V.
     cursor(k, cx, cy, hx, hy, st) {
       const { L } = k, t = st.t, v = this.level(st), A = st.act;
       const put = (x, y, l) => k.put(Math.round(x), Math.round(y), l); // the raw put needs whole cells
@@ -506,15 +490,7 @@
         const a = st.spin + (s * TAU) / 8;
         for (let d = 1.7; d <= 3.3; d += 0.8) put(cx + Math.cos(a) * d, cy + Math.sin(a) * d, 2);
       }
-      const sleepy = st.sleepy > 0.5;
-      if (sleepy) put(cx, cy, 2);
-      else if (st.open < 0.35) { put(cx - 1, cy, L - 1); put(cx, cy, L); put(cx + 1, cy, L - 1); }
-      else {
-        put(cx, cy, L); put(cx, cy + 1, L - 1); put(cx, cy - 1, L - 1);
-        put(cx - 2, cy - 1, 2); put(cx + 2, cy - 1, 2); put(cx - 2, cy + 1, 2); put(cx + 2, cy + 1, 2);
-        if (st.mode === 'talk' && v > 0.55) { put(cx - 1, cy + 1, 2); put(cx + 1, cy + 1, 2); }
-      }
-      // The hotspot: a short bright tick from the tip toward the ring.
+      // No centre dot: the open silk is E.V. The hotspot tick from the cursor tip stays so it reads as a pointer.
       const dx = cx - hx, dy = cy - hy, n = Math.hypot(dx, dy) || 1;
       for (let i = 0; i <= 2; i++) put(hx + (dx / n) * i, hy + (dy / n) * i, i === 0 ? L : L - 1);
       if (st.mode === 'think') { const a = t * 5; put(cx + Math.cos(a) * r, cy + Math.sin(a) * r, L); }
