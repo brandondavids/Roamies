@@ -114,6 +114,17 @@ fn to_overlays(app: &AppHandle, msg: &Value) {
     } else if starts_interaction(msg) {
         follow_cursor(app);
     }
+    #[cfg(target_os = "windows")]
+    if starts_interaction(msg) {
+        let app2 = app.clone();
+        let _ = app.run_on_main_thread(move || {
+            for (label, w) in app2.webview_windows() {
+                if is_overlay(&label) {
+                    keep_on_top(&w, true);
+                }
+            }
+        });
+    }
     if shows_answer(msg) {
         to_voice(app, &json!({ "cmd": "handoff" }));
     }
@@ -273,6 +284,58 @@ fn exclude_from_capture(w: &WebviewWindow) {
     }
 }
 
+/// Puts an overlay back at the top of the always-on-top windows (`force`), or only if it lost always-on-top. After
+/// sleep or a screen change Windows can leave it under other windows, and Show Roamies then did nothing (#202).
+#[cfg(target_os = "windows")]
+fn keep_on_top(w: &WebviewWindow, force: bool) -> bool {
+    #[link(name = "user32")]
+    extern "system" {
+        fn GetWindowLongW(hwnd: isize, index: i32) -> i32;
+        fn SetWindowPos(hwnd: isize, after: isize, x: i32, y: i32, cx: i32, cy: i32, flags: u32) -> i32;
+    }
+    const GWL_EXSTYLE: i32 = -20;
+    const WS_EX_TOPMOST: i32 = 0x8;
+    const HWND_TOPMOST: isize = -1;
+    // SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE
+    const FLAGS: u32 = 0x1 | 0x2 | 0x10;
+    let Ok(h) = w.hwnd() else { return false };
+    let h = h.0 as isize;
+    if !force && unsafe { GetWindowLongW(h, GWL_EXSTYLE) } & WS_EX_TOPMOST != 0 {
+        return false;
+    }
+    unsafe { SetWindowPos(h, HWND_TOPMOST, 0, 0, 0, 0, FLAGS) != 0 }
+}
+
+#[cfg(any(target_os = "windows", test))]
+const WS_EX_TOOLWINDOW: i32 = 0x80;
+/// The overlay's extended style with the tool-window bit. Chromium apps (Chrome, Edge, Teams, Discord) stop drawing
+/// video in a window they think another one fully covers, and only skip click-through and tool windows when deciding.
+/// While the Roamie is hot or dragged the overlay isn't click-through, so it blacked out video calls below it (#187).
+#[cfg(any(target_os = "windows", test))]
+fn overlay_ex_style(ex: i32) -> i32 {
+    ex | WS_EX_TOOLWINDOW
+}
+
+/// Keeps an overlay a tool window. tao rewrites the whole style on every flag change, so this follows each one.
+#[cfg(target_os = "windows")]
+fn not_covering(w: &WebviewWindow) {
+    #[link(name = "user32")]
+    extern "system" {
+        fn GetWindowLongW(hwnd: isize, index: i32) -> i32;
+        fn SetWindowLongW(hwnd: isize, index: i32, value: i32) -> i32;
+    }
+    const GWL_EXSTYLE: i32 = -20;
+    if !is_overlay(w.label()) {
+        return;
+    }
+    let Ok(h) = w.hwnd() else { return };
+    let h = h.0 as isize;
+    let ex = unsafe { GetWindowLongW(h, GWL_EXSTYLE) };
+    if overlay_ex_style(ex) != ex {
+        unsafe { SetWindowLongW(h, GWL_EXSTYLE, overlay_ex_style(ex)) };
+    }
+}
+
 /// Cursor entered or left something clickable: flip click-through.
 #[tauri::command]
 fn set_hot(window: WebviewWindow, hot: bool) {
@@ -285,6 +348,8 @@ fn set_hot(window: WebviewWindow, hot: bool) {
     let hot = hot && !fullscreen::GAME.load(Ordering::Relaxed);
     OVERLAY_HOT.store(hot, Ordering::Relaxed);
     let _ = window.set_ignore_cursor_events(!hot);
+    #[cfg(target_os = "windows")]
+    not_covering(&window);
 }
 
 /// Linux: the parts of this overlay that take clicks, as [x, y, w, h, …] in CSS px (host.js). Everything else
@@ -355,6 +420,8 @@ fn sidecar_send(app: AppHandle, msg: Value) {
 fn set_typing(app: AppHandle, window: WebviewWindow, on: bool) {
     let was = TYPING.swap(on, Ordering::Relaxed);
     let _ = window.set_focusable(on);
+    #[cfg(target_os = "windows")]
+    not_covering(&window);
     // COSMIC: the unmanaged overlay can't get the keyboard, so it's an ordinary window while typing (linux.rs).
     #[cfg(target_os = "linux")]
     if linux::unmanaged_overlay() && was != on {
@@ -1389,6 +1456,8 @@ fn build_overlays(app: &AppHandle) -> tauri::Result<()> {
         let b = b.min_inner_size(size.width, size.height).max_inner_size(size.width, size.height);
         let w = b.build()?;
         w.set_ignore_cursor_events(true)?;
+        #[cfg(target_os = "windows")]
+        not_covering(&w);
         #[cfg(target_os = "linux")]
         {
             linux::keep_unmaximized(&w);
@@ -1680,6 +1749,12 @@ fn watch_screens(app: AppHandle) {
             #[cfg(target_os = "macos")]
             if refresh_screen_notches() {
                 to_sidecar(&app2, &json!({ "type": "notch_screen", "on": HAS_NOTCH.load(Ordering::SeqCst) }));
+            }
+            #[cfg(target_os = "windows")]
+            for (label, w) in app2.webview_windows() {
+                if is_overlay(&label) && keep_on_top(&w, false) {
+                    eprintln!("[overlays] {label} had lost always-on-top; put it back");
+                }
             }
             let Ok(monitors) = app2.available_monitors() else { return };
             let now = screens(&monitors);
@@ -2231,6 +2306,17 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::panel_zoom;
+
+    // #187: Chromium counts a window as covering it unless it's click-through or a tool window (ui/gfx/win/hwnd_util.cc).
+    #[test]
+    fn the_overlay_never_covers_video_in_chromium_apps() {
+        let ignored_by_chromium = |ex: i32| ex & (0x20 | super::WS_EX_TOOLWINDOW) != 0;
+        let (topmost, click_through) = (0x8, 0x20 | 0x80000);
+        assert!(!ignored_by_chromium(topmost), "hot, before the fix");
+        assert!(ignored_by_chromium(super::overlay_ex_style(topmost)), "hot");
+        assert!(ignored_by_chromium(super::overlay_ex_style(topmost | click_through)), "click-through");
+        assert_eq!(super::overlay_ex_style(topmost) & topmost, topmost, "keeps the rest");
+    }
 
     // #215: Windows' text size made the page draw about 1.4 times bigger than the window sized for its screen.
     #[test]
